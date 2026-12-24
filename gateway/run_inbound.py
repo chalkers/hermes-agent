@@ -1906,13 +1906,14 @@ class GatewayInboundMixin(
         upcoming turn will use, not just the persisted default."""
         try:
             from agent.image_routing import decide_image_input_mode
-            from agent.auxiliary_client import _read_main_model, _read_main_provider
+            from agent.auxiliary_client import _read_main_model, _read_main_provider, scoped_runtime_main
             from hermes_cli.config import load_config
 
             cfg = user_config if isinstance(user_config, dict) else load_config()
             resolved_provider = (provider or "").strip()
             resolved_model = (model or "").strip()
             resolved_requested_provider = ""
+            vision_runtime = None
 
             if (not resolved_provider or not resolved_model) and (source is not None or session_key):
                 try:
@@ -1926,16 +1927,19 @@ class GatewayInboundMixin(
                         resolved_provider = rk["provider"].strip()
                     if isinstance(rk.get("requested_provider"), str):
                         resolved_requested_provider = rk["requested_provider"].strip()
+                    if resolved_provider == rk.get("provider") == "custom" and resolved_model == turn_model:
+                        vision_runtime = {**rk, "model": turn_model}
                 except Exception as exc:
                     logger.debug(
                         "image_routing: session runtime resolution failed, falling back to config — %s",
                         exc,
                     )
 
-            return decide_image_input_mode(
-                resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
-                cfg, requested_provider=resolved_requested_provider,
-            )
+            with scoped_runtime_main(vision_runtime):
+                return decide_image_input_mode(
+                    resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
+                    cfg, requested_provider=resolved_requested_provider,
+                )
         except Exception as exc:
             logger.debug("image_routing: decision failed, falling back to text — %s", exc)
             return "text"

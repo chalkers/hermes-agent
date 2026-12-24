@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import hermes_yaml as yaml
 
-from agent import model_metadata_http
+from agent import endpoint_vision, model_metadata_http
 from agent.model_metadata_cache import (
     _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
 )
@@ -993,7 +993,7 @@ def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         model_id = model.get("id") if isinstance(model, dict) else None
         if model_id:
             _add_model_aliases(cache, model_id, _endpoint_model_entry(model, model_id, _extract_first_int(model, _CONTEXT_LENGTH_KEYS)))
-    return cache
+    return endpoint_vision.with_vision(cache, payload.get("data", []))
 
 
 def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:

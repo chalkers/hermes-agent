@@ -410,6 +410,33 @@ def _probe_ollama(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> O
     return query_ollama_supports_vision(model, base_url, api_key=api_key)
 
 
+def _probe_custom_catalog(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
+    """Consult the active named custom route, never the profile's default or a lookalike id."""
+    if provider != "custom" or not cfg or _runtime_main("provider") != provider or _runtime_main("model") != model:
+        return None
+    from agent import model_metadata_http
+
+    name = _runtime_main("requested_provider").lower().removeprefix("custom:")
+    base = _runtime_main("base_url").rstrip("/")
+    if not name or not base or model_metadata_http.is_offline():
+        return None
+    from hermes_cli.config_providers import get_compatible_custom_providers, is_provider_enabled
+
+    legacy = [entry for entry in _custom_provider_list(cfg) if is_provider_enabled(entry)]
+    entries = get_compatible_custom_providers({**cfg, "custom_providers": legacy})
+    matches = [entry for entry in entries if entry["base_url"].rstrip("/") == base
+               and name in (entry["name"].lower(), entry.get("provider_key", "").lower())]
+    if not matches or not all(_coerce_capability_bool(entry.get("discover_models", True)) is True
+                              and entry.get("api_mode", "chat_completions") == "chat_completions" for entry in matches):
+        return None
+    from agent.model_metadata import fetch_endpoint_model_metadata
+
+    item = fetch_endpoint_model_metadata(base, api_key=_runtime_main("api_key")).get(model, {})
+    if isinstance(item.get("supports_vision"), bool):
+        return item["supports_vision"]
+    return None
+
+
 # Capability probes after the config override, in priority order; each returns
 # True/False or None (unknown → next probe). Exceptions are logged and treated as None.
 _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
@@ -417,6 +444,7 @@ _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
     ("caps lookup", _probe_models_dev),
     ("nous catalog lookup", _probe_nous_catalog),
     ("ollama vision probe", _probe_ollama),
+    ("custom endpoint catalog", _probe_custom_catalog),
 )
 
 
@@ -461,7 +489,7 @@ def _lookup_supports_vision(
     """Return True/False if vision capability can be resolved, None if unknown.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
-    (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe). A plugin's
+    (managed runtime → models.dev → Nous Portal → Ollama → named custom endpoint). A plugin's
     per-model ``ProviderProfile.model_capabilities`` reaches this through the
     catalog probe. The provider-wide ``ProviderProfile.supports_vision`` flag is
     deliberately NOT consulted: it declares that tool-result messages may carry
@@ -491,6 +519,8 @@ def _lookup_supports_vision(
         return None
 
     for label, probe in _VISION_PROBES:
+        if probe is _probe_custom_catalog and requested_provider.lower() != _runtime_main("requested_provider").lower():
+            continue  # A different named route may use the same model id.
         try:
             verdict = probe(provider, model, cfg)
         except Exception as exc:  # pragma: no cover - defensive
